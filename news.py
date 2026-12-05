@@ -3,35 +3,64 @@ import re
 import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 NAME = "Dunia Leo"
+YOUTUBE = "https://www.youtube.com/feeds/videos.xml?channel_id="
 FEEDS = {
     "BBC": "https://feeds.bbci.co.uk/news/world/rss.xml",
     "Al Jazeera": "https://www.aljazeera.com/xml/rss/all.xml",
     "UN News": "https://news.un.org/feed/subscribe/en/news/all/rss.xml",
+    "Citizen Digital": "https://citizen.digital/feed.xml",
+    "NTV Kenya": "https://ntvkenya.co.ke/feed/",
+    "KTN News (YouTube)": YOUTUBE + "UCKVsdeoHExltrWMuK0hOWmg",
+    "IGR (YouTube)": YOUTUBE + "UC83iGbaOhZR8AWNYYNzSNjg",
 }
+KENYAN = ("Citizen Digital", "NTV Kenya", "KTN News (YouTube)")
+ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+def read_time(text):
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        when = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
 
 stories = []
 for source, url in FEEDS.items():
     try:
-        request = urllib.request.Request(url, headers={"User-Agent": "DuniaLeo/1.0"})
+        request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 DuniaLeo/1.0"})
         with urllib.request.urlopen(request, timeout=30) as response:
-            feed = ET.fromstring(response.read())
-        for item in list(feed.iter("item"))[:8]:
-            title = item.findtext("title")
-            link = item.findtext("link")
-            when = parsedate_to_datetime(item.findtext("pubDate"))
-            if title and link and link.startswith("http"):
-                stories.append((when.timestamp(), when, source, title, link))
-        print("Loaded", source)
+            feed = ET.fromstring(response.read().strip())
+        items = list(feed.iter("item")) or list(feed.iter(ATOM + "entry"))
+        count = 0
+        for item in items[:8]:
+            try:
+                title = item.findtext("title") or item.findtext(ATOM + "title")
+                link = item.findtext("link")
+                if not link:
+                    link = item.find(ATOM + "link").get("href")
+                date = (item.findtext("pubDate") or item.findtext(ATOM + "published")
+                        or item.findtext(ATOM + "updated"))
+                when = read_time(date)
+                link = link.strip()
+                if title and link.startswith("http"):
+                    stories.append((when.timestamp(), when, source, title.strip(), link))
+                    count += 1
+            except Exception:
+                continue          # skip one bad story, keep the rest
+        print("Loaded", source, count)
     except Exception as error:
         print("Could not load", source, error)
 
 stories.sort(reverse=True)
 
 SECTIONS = {
+    "Kenya": ("#9b1c1c", ""),
     "Africa": ("#1e7a46", r"Africa|Kenya|Somalia|Sudan|Ethiopia|Uganda|Tanzania|Rwanda|Congo|Nigeria|Ghana|Gambia|Libya|Egypt"),
     "Middle East": ("#a4561b", r"Gaza|Israel|Palestin|West Bank|Iran|Iraq|Syria|Yemen|Lebanon|Saudi|Qatar|Hormuz"),
     "World": ("#1f4e8c", ""),
@@ -39,9 +68,11 @@ SECTIONS = {
 }
 
 
-def section(title, link):
+def section(title, link, source):
     if re.search(r"/sports?/", link):
         return "Sport"
+    if source in KENYAN or re.search(r"\b(Kenya|Nairobi|Mombasa)", title):
+        return "Kenya"
     for name in ("Africa", "Middle East"):
         if re.search(r"\b(" + SECTIONS[name][1] + ")", title):
             return name
@@ -50,7 +81,7 @@ def section(title, link):
 
 def card(story, big=False):
     stamp, when, source, title, link = story
-    name = section(title, link)
+    name = section(title, link, source)
     time_text = when.astimezone().strftime("%d %b, %H:%M")
     size = "card big" if big else "card"
     return (f'<a class="{size}" href="{html.escape(link)}">'
@@ -66,7 +97,7 @@ if stories:
 for name in SECTIONS:
     anchor = name.replace(" ", "-")
     menu += f'<a href="#{anchor}">{name}</a>'
-    cards = "".join(card(s) for s in stories[1:] if section(s[3], s[4]) == name)
+    cards = "".join(card(s) for s in stories[1:] if section(s[3], s[4], s[2]) == name)
     content += (f'<h2 id="{anchor}">{name}</h2>'
                 f'<div class="grid">{cards or "No other stories right now."}</div>')
 
